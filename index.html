@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>I TESORI DEI PIRATI</title>
+    
+    <!-- Firebase SDK Compat (consigliato per single file HTML) -->
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-storage-compat.js"></script>
+
+    <style>
+        body {
+            margin: 0;
+            font-family: 'Courier New', monospace;
+            background: #0a1f0a;
+            color: #ffcc00;
+            overflow: hidden;
+        }
+        #header {
+            background: linear-gradient(#4a2c0b, #2c1a08);
+            padding: 12px;
+            text-align: center;
+            border-bottom: 4px solid #ffcc00;
+            font-size: 32px;
+            text-shadow: 3px 3px #000;
+        }
+        #game-container {
+            display: flex;
+            height: calc(100vh - 70px);
+        }
+        #canvas {
+            background: #0b3d0b;
+            image-rendering: pixelated;
+            cursor: crosshair;
+        }
+        #sidebar {
+            width: 300px;
+            background: #1a2f1a;
+            padding: 15px;
+            overflow-y: auto;
+            border-left: 4px solid #ffcc00;
+        }
+        .btn {
+            background: #8b4513;
+            color: #ffcc00;
+            border: 3px solid #ffcc00;
+            padding: 12px 15px;
+            margin: 8px 0;
+            width: 100%;
+            font-weight: bold;
+            cursor: pointer;
+            font-size: 16px;
+        }
+        .btn:hover { background: #d2691e; }
+        .log {
+            background: #00000088;
+            padding: 10px;
+            height: 180px;
+            overflow-y: auto;
+            font-size: 14px;
+            border: 2px solid #ffcc00;
+        }
+        input, textarea {
+            width: 100%;
+            padding: 8px;
+            margin: 5px 0;
+            background: #112211;
+            color: #ffcc00;
+            border: 2px solid #ffcc00;
+        }
+    </style>
+</head>
+<body>
+    <div id="header">🏴‍☠️ I TESORI DEI PIRATI 🏴‍☠️</div>
+    <div id="game-container">
+        <canvas id="canvas" width="1000" height="700"></canvas>
+        <div id="sidebar">
+            <h2>La Tua Nave</h2>
+            <button class="btn" onclick="setShipType(0)">Galeone Veloce ⚓</button>
+            <button class="btn" onclick="setShipType(1)">Brigantino Armato 🏴‍☠️</button>
+            
+            <h3>Azioni</h3>
+            <button class="btn" onclick="buryChest()">Seppellisci Baule</button>
+            <button class="btn" onclick="toggleExploreMode()">Esplora / Muovi Nave</button>
+            
+            <div id="bury-form" style="display:none; margin-top:15px;">
+                <h3>Contenuto del Baule</h3>
+                <input type="text" id="chest-title" placeholder="Titolo del tesoro">
+                <textarea id="chest-text" rows="4" placeholder="Messaggio o mappa..."></textarea>
+                <input type="file" id="chest-image" accept="image/*">
+                <button class="btn" onclick="uploadChest()">Seppellisci! (max 10MB)</button>
+            </div>
+            
+            <h3>Bauli vicini</h3>
+            <div id="chest-list"></div>
+            
+            <div style="margin-top:20px;">
+                <h3>Log dell'equipaggio</h3>
+                <div id="log" class="log"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ==================== TUA CONFIGURAZIONE FIREBASE ====================
+        const firebaseConfig = {
+            apiKey: "AIzaSyAzyZvsWlxmUHTuABEjKnxgiN2FllcqG_8",
+            authDomain: "tesori01.firebaseapp.com",
+            projectId: "tesori01",
+            storageBucket: "tesori01.firebasestorage.app",
+            messagingSenderId: "385092748229",
+            appId: "1:385092748229:web:b10819f6210261687041ac",
+            // Aggiunto manualmente (necessario per Realtime Database)
+            databaseURL: "https://tesori01-default-rtdb.firebaseio.com"
+        };
+
+        // Inizializzazione Firebase
+        firebase.initializeApp(firebaseConfig);
+        
+        const auth = firebase.auth();
+        const db = firebase.database();
+        const storage = firebase.storage();
+
+        let currentUser = null;
+        let ship = { x: 500, y: 350, type: 0, angle: 0 };
+        let chests = [];
+        let isExploreMode = true;
+
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+
+        // Login Anonimo
+        auth.signInAnonymously()
+            .then(() => {
+                currentUser = auth.currentUser;
+                addLog("✅ Connesso al mare! Benvenuto, Capitano!");
+                loadChests();
+            })
+            .catch((error) => {
+                console.error(error);
+                addLog("❌ Errore di connessione");
+            });
+
+        // ==================== DISEGNO MAPPA (Mare azzurro + Nave top-down) ====================
+        function drawMap() {
+            ctx.fillStyle = '#1e90ff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Onde
+            ctx.strokeStyle = '#00b7ff';
+            ctx.lineWidth = 3;
+            for (let i = 0; i < 25; i++) {
+                ctx.beginPath();
+                ctx.moveTo(0, 50 + i * 30);
+                ctx.quadraticCurveTo(200, 30 + i * 30, 500, 60 + i * 30);
+                ctx.quadraticCurveTo(800, 30 + i * 30, 1000, 55 + i * 30);
+                ctx.stroke();
+            }
+
+            // Isole
+            drawIsland(200, 180, "Isola del Teschio", "#8b5a2b");
+            drawIsland(720, 140, "Roccia del Diavolo", "#555");
+            drawIsland(380, 520, "Isola delle Palme", "#228b22");
+            drawIsland(820, 480, "Fortino Nero", "#444");
+
+            // Bauli
+            chests.forEach(chest => {
+                ctx.fillStyle = '#b8860b';
+                ctx.fillRect(chest.x - 16, chest.y - 14, 32, 22);
+                ctx.fillStyle = '#8b4513';
+                ctx.fillRect(chest.x - 13, chest.y - 18, 26, 8);
+                ctx.fillStyle = '#fff';
+                ctx.font = 'bold 18px Arial';
+                ctx.fillText('☠', chest.x - 8, chest.y + 8);
+            });
+
+            drawShip();
+        }
+
+        function drawIsland(x, y, name, color) {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.ellipse(x, y, 65, 45, Math.PI / 6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#000';
+            ctx.lineWidth = 5;
+            ctx.stroke();
+
+            ctx.fillStyle = '#ffcc00';
+            ctx.font = 'bold 15px Courier New';
+            ctx.textAlign = 'center';
+            ctx.fillText(name, x, y + 75);
+        }
+
+        function drawShip() {
+            ctx.save();
+            ctx.translate(ship.x, ship.y);
+            ctx.rotate(ship.angle);
+
+            const isGaleone = ship.type === 0;
+
+            // Scafo
+            ctx.fillStyle = isGaleone ? '#8b4513' : '#654321';
+            ctx.strokeStyle = '#3a2a1f';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.ellipse(0, 0, 28, 14, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            // Coperta
+            ctx.fillStyle = '#a0522d';
+            ctx.beginPath();
+            ctx.ellipse(0, 0, 20, 9, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Albero
+            ctx.strokeStyle = '#3a2a1f';
+            ctx.lineWidth = 5;
+            ctx.beginPath();
+            ctx.moveTo(0, -14);
+            ctx.lineTo(0, 12);
+            ctx.stroke();
+
+            // Vela
+            ctx.fillStyle = '#f4e8c1';
+            ctx.beginPath();
+            ctx.moveTo(0, -14);
+            ctx.lineTo(20, -3);
+            ctx.lineTo(0, 9);
+            ctx.fill();
+
+            // Bandiera
+            ctx.fillStyle = '#ff0000';
+            ctx.beginPath();
+            ctx.moveTo(0, -14);
+            ctx.lineTo(13, -9);
+            ctx.lineTo(0, -4);
+            ctx.fill();
+
+            ctx.fillStyle = '#fff';
+            ctx.font = '10px Arial';
+            ctx.fillText('☠', 2, -7);
+
+            ctx.restore();
+        }
+
+        // ==================== EVENTI CANVAS ====================
+        canvas.addEventListener('mousemove', (e) => {
+            if (!isExploreMode) return;
+            const rect = canvas.getBoundingClientRect();
+            const dx = (e.clientX - rect.left) - ship.x;
+            const dy = (e.clientY - rect.top) - ship.y;
+            ship.angle = Math.atan2(dy, dx);
+            drawMap();
+        });
+
+        canvas.addEventListener('click', (e) => {
+            if (!isExploreMode) return;
+            const rect = canvas.getBoundingClientRect();
+            ship.x = e.clientX - rect.left;
+            ship.y = e.clientY - rect.top;
+            drawMap();
+            checkNearbyChests();
+        });
+
+        function checkNearbyChests() {
+            chests.forEach(chest => {
+                if (Math.hypot(chest.x - ship.x, chest.y - ship.y) < 55) {
+                    showChest(chest);
+                }
+            });
+        }
+
+        // ==================== FUNZIONI GIOCO ====================
+        function setShipType(type) {
+            ship.type = type;
+            drawMap();
+            addLog(type === 0 ? "Galeone Veloce pronto all'azione!" : "Brigantino Armato pronto!");
+        }
+
+        function toggleExploreMode() {
+            isExploreMode = !isExploreMode;
+            addLog(isExploreMode ? "🧭 Modalità Esplorazione attivata" : "Modalità Esplorazione disattivata");
+        }
+
+        function buryChest() {
+            document.getElementById('bury-form').style.display = 'block';
+        }
+
+        async function uploadChest() {
+            const title = document.getElementById('chest-title').value || "Tesoro Sconosciuto";
+            const text = document.getElementById('chest-text').value;
+            const fileInput = document.getElementById('chest-image');
+            let imageUrl = null;
+
+            if (fileInput.files.length > 0) {
+                const file = fileInput.files[0];
+                if (file.size > 10 * 1024 * 1024) {
+                    alert("L'immagine non può superare i 10MB!");
+                    return;
+                }
+                const storageRef = storage.ref('chests/' + Date.now() + '_' + file.name);
+                try {
+                    await storageRef.put(file);
+                    imageUrl = await storageRef.getDownloadURL();
+                } catch (e) {
+                    console.error(e);
+                    alert("Errore nel caricamento dell'immagine");
+                }
+            }
+
+            const newChest = {
+                x: ship.x + (Math.random() * 40 - 20),
+                y: ship.y + (Math.random() * 40 - 20),
+                title: title,
+                text: text,
+                imageUrl: imageUrl,
+                timestamp: Date.now()
+            };
+
+            db.ref('chests').push(newChest);
+            addLog(`Baule seppellito: ${title}`);
+            document.getElementById('bury-form').style.display = 'none';
+            document.getElementById('chest-title').value = '';
+            document.getElementById('chest-text').value = '';
+            fileInput.value = '';
+        }
+
+        function loadChests() {
+            db.ref('chests').on('value', (snapshot) => {
+                chests = [];
+                snapshot.forEach(child => {
+                    chests.push({id: child.key, ...child.val()});
+                });
+                drawMap();
+                renderChestList();
+            });
+        }
+
+        function renderChestList() {
+            const list = document.getElementById('chest-list');
+            list.innerHTML = chests.slice(0, 8).map(chest => `
+                <div style="margin:8px 0; padding:8px; background:#223322; cursor:pointer;" onclick="showChestById('${chest.id}')">
+                    ☠ ${chest.title}
+                </div>
+            `).join('');
+        }
+
+        function showChestById(id) {
+            const chest = chests.find(c => c.id === id);
+            if (chest) showChest(chest);
+        }
+
+        function showChest(chest) {
+            let html = `<h2>${chest.title}</h2>`;
+            if (chest.imageUrl) html += `<img src="${chest.imageUrl}" style="max-width:100%; border:3px solid #ffcc00;">`;
+            if (chest.text) html += `<p>${chest.text}</p>`;
+            const win = window.open('', '_blank');
+            win.document.write(html);
+        }
+
+        function addLog(msg) {
+            const log = document.getElementById('log');
+            const time = new Date().toLocaleTimeString('it-IT', {hour:'2-digit', minute:'2-digit'});
+            log.innerHTML += `<div>[${time}] ${msg}</div>`;
+            log.scrollTop = log.scrollHeight;
+        }
+
+        // Game Loop
+        function gameLoop() {
+            drawMap();
+            requestAnimationFrame(gameLoop);
+        }
+
+        window.onload = () => {
+            addLog("Il vento gonfia le vele...");
+            gameLoop();
+        };
+    </script>
+</body>
+</html>
